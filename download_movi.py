@@ -18,13 +18,13 @@ parser.add_argument('--version', default='1.0.0')
 parser.add_argument('--image_size', type=int, default=128)
 
 # Added: support locally downloaded TFRecord files
-parser.add_argument('--local_file', default=None)
+parser.add_argument('--local_file', nargs='+', default=None)
 
 args = parser.parse_args()
 
 
 def read_local_videos(path):
-    dataset = tf.data.TFRecordDataset([path])
+    dataset = tf.data.TFRecordDataset(path)
 
     for record in dataset:
         example = tf.train.Example.FromString(record.numpy())
