@@ -1,6 +1,6 @@
 import argparse
 import numpy as np
-
+from mbo import evaluate_mbo
 
 import torch
 
@@ -62,10 +62,10 @@ eval_sampler = None
 
 loader_kwargs = {
     'batch_size': args.batch_size,
-    'shuffle': True,
+    'shuffle': False,
     'num_workers': args.num_workers,
     'pin_memory': True,
-    'drop_last': True,
+    'drop_last': False,
 }
 
 eval_loader = DataLoader(eval_dataset, sampler=eval_sampler, **loader_kwargs)
@@ -78,27 +78,69 @@ for path in args.trained_model_paths:
     model = model.cuda()
     models += [model]
 
+
 with torch.no_grad():
+
     for model in models:
         model.eval()
 
-    fgaris = []
+    fgaris = [[] for _ in models]
+    mbo_sums = np.zeros(len(models))
+    mbo_counts = np.zeros(len(models), dtype=int)
+
     for batch, (video, true_masks) in enumerate(eval_loader):
+
         video = video.cuda()
 
-        fgaris_b = []
-        for model in models:
-            _, _, pred_masks_b_m = model.encode(video)
+        # Exclude ground-truth background for FG-ARI.
+        gt_fg = true_masks.permute(
+            0, 2, 1, 3, 4, 5
+        )[:, 1:].flatten(start_dim=2)
 
-            # omit the BG segment i.e. the 0-th segment from the true masks as follows.
-            fgari_b_m = 100 * evaluate_ari(true_masks.permute(0, 2, 1, 3, 4, 5)[:, 1:].flatten(start_dim=2),
-                                           pred_masks_b_m.permute(0, 2, 1, 3, 4, 5).flatten(start_dim=2))
-            fgaris_b += [fgari_b_m]
+        for m, model in enumerate(models):
 
-        fgaris += [fgaris_b]
+            _, _, pred_masks = model.encode(video)
 
-        # print results
-        fgaris_numpy = np.asarray(fgaris)
-        mean = fgaris_numpy.mean(axis=0).mean()
-        stddev = fgaris_numpy.mean(axis=0).std()
-        print(f"Done batches {batch + 1}. Over {len(models)} seeds, \t FG-ARI MEAN = {mean:.3f} \t STD = {stddev:.3f} .")
+            pred_flat = pred_masks.permute(
+                0, 2, 1, 3, 4, 5
+            ).flatten(start_dim=2)
+
+            # Original FG-ARI, evaluated per clip.
+            for i in range(video.size(0)):
+
+                # Skip clips with no foreground pixels.
+                if gt_fg[i].sum().item() == 0:
+                    continue
+
+                score = evaluate_ari(
+                    gt_fg[i:i+1],
+                    pred_flat[i:i+1]
+                )
+
+                fgaris[m].append(100 * float(score))
+
+            # Mean best overlap.
+            iou_sum, count = evaluate_mbo(
+                true_masks, pred_masks
+            )
+
+            mbo_sums[m] += iou_sum
+            mbo_counts[m] += count
+
+        if (batch + 1) % 20 == 0:
+            print(f"Completed {batch + 1}/{len(eval_loader)} batches")
+
+    fgari_scores = [
+        np.mean(scores) if scores else np.nan
+        for scores in fgaris
+    ]
+
+    mbo_scores = [
+        100 * total / count if count else np.nan
+        for total, count in zip(mbo_sums, mbo_counts)
+    ]
+
+    print("\n===== Evaluation Results =====")
+    print("Clips:", len(eval_dataset))
+    print(f"FG-ARI: {np.mean(fgari_scores):.3f}%")
+    print(f"mBO:    {np.mean(mbo_scores):.3f}%")
