@@ -1,90 +1,219 @@
-# Object-Centric Learning with Developmental Constraints
+# Phase 2 – Object-Centric Learning on DAVIS
 
-## Phase 1 – STEVE
+## 1. Overview
 
-This project reproduces STEVE (Slot Transformer for Videos) for unsupervised object-centric learning using the MOVi-A dataset with an input resolution of 64 × 64.
+This phase extends the STEVE (Slot Transformer for Video) implementation to perform unsupervised object-centric learning on the DAVIS video segmentation dataset.
 
-## Original Implementation
+The objectives are to:
 
-- Paper: [Simple Unsupervised Object-Centric Learning for Complex and Naturalistic Videos](https://openreview.net/pdf?id=eYfIM88MTUE)
-- Original repository: https://github.com/singhgautam/steve
+- Adapt the existing STEVE implementation to support DAVIS.
+- Train the model using RGB video sequences without segmentation supervision.
+- Evaluate object segmentation using FG-ARI and Mean Best Overlap (mBO).
+- Qualitatively analyze the predicted segmentation masks.
 
-## Repository Structure
+The original STEVE model architecture is retained.
 
-- `master` – Dataset preparation and model training.
-- `evaluate` – Dataset preparation with segmentation masks and FG-ARI evaluation.
+## 2. Dataset
 
-## Dataset
-
-MOVi-A was used for training and evaluation. The original 128 × 128 video frames were resized to 64 × 64 using the existing STEVE dataset loader.
-
-20 training shards and one validation shard were downloaded. The official validation shard was used for independent FG-ARI evaluation.
-
-## Training Configuration
+The DAVIS 2017 Unsupervised dataset is used for training and validation.
 
 | Parameter | Value |
 |---|---|
-| Model | STEVE |
-| Dataset | MOVi-A |
-| Input resolution | 64 × 64 |
-| GPU | NVIDIA Tesla T4 |
+| Original resolution | 480p |
+| Training sequences | 60 |
+| Validation sequences | 30 |
+| Model input resolution | 64 × 64 |
+| Training clip length | 3 frames |
+| Evaluation clip length | 6 frames |
+| Training clips | 1,380 |
+| Evaluation clips | 323 |
+
+RGB images are resized to 64 × 64. Ground-truth segmentation masks are resized using nearest-neighbor interpolation to preserve object labels.
+
+Ground-truth masks are used exclusively during evaluation.
+
+## 3. Implementation
+
+The following files were modified or introduced:
+
+| File | Description |
+|---|---|
+| `data.py` | DAVIS dataset loading, official split support and ground-truth mask processing |
+| `train.py` | Configurable image format and dataset split files |
+| `ari.py` | Original FG-ARI implementation |
+| `mbo.py` | Mean Best Overlap implementation |
+| `eval_fgari_video.py` | Combined metric evaluation and segmentation visualization |
+
+The original STEVE architecture and training objective remain unchanged.
+
+## 4. Environment
+
+Experiments were conducted using Google Colab with GPU acceleration.
+
+The original STEVE dependencies are required, including PyTorch, NumPy, Pillow and Matplotlib.
+
+Clone the repository:
+
+```bash
+git clone -b phase2-davis https://github.com/Rickfdalton/steve.git
+cd steve
+```
+
+Download and extract the DAVIS 2017 Unsupervised train-validation dataset.
+
+The expected dataset structure is:
+
+```text
+DAVIS/
+├── JPEGImages/
+│   └── 480p/
+├── Annotations_unsupervised/
+│   └── 480p/
+└── ImageSets/
+    └── 2017/
+        ├── train.txt
+        └── val.txt
+```
+
+## 5. Training Configuration
+
+| Parameter | Value |
+|---|---:|
+| Image resolution | 64 × 64 |
 | Batch size | 4 |
-| Epochs | 10 |
-| Training clip length | 3 |
+| Number of slots | 15 |
+| Training epochs | 20 |
+| Iterations per epoch | 345 |
+| Total training iterations | 6,900 |
 | Learning rate warmup steps | 500 |
-| Training iterations per epoch | 530 |
-| Evaluation videos | 16 |
-| Random seed | 0 |
+| Number of workers | 2 |
 
-The dataset size and training iterations were reduced due to computational resource limitations.
+Other model and training parameters follow the original STEVE implementation defaults.
 
-## Modifications
-
-The original model architecture, training procedure and evaluation algorithm were retained.
-
-The dataset download scripts were modified to support locally downloaded TFRecord files due to Google Cloud Storage authentication issues.
-
-## Reproduction
-
-The dataset preparation, training and evaluation steps are available in the following Google Colab notebook.
-
-**Google Colab:** [https://colab.research.google.com/drive/1eRRjbW2upjheOgECACkdp5dDdOzyGZXj?usp=sharing]
-
-### Training
-
-Using the `master` branch:
+### Training Command
 
 ```bash
 python train.py \
-    --data_path "data/*" \
-    --image_size 64 \
-    --batch_size 4 \
-    --epochs 10 \
-    --lr_warmup_steps 500 \
-    --num_workers 2 \
-    --log_path logs/phase1/
+ --data_path "/content/davis/trainval/DAVIS/JPEGImages/480p/*" \
+ --train_split_file "/content/davis/trainval/DAVIS/ImageSets/2017/train.txt" \
+ --val_split_file "/content/davis/trainval/DAVIS/ImageSets/2017/val.txt" \
+ --img_glob "*.jpg" \
+ --image_size 64 \
+ --batch_size 4 \
+ --epochs 20 \
+ --lr_warmup_steps 500 \
+ --num_workers 2 \
+ --log_path logs/davis_20epochs/
 ```
 
-### Evaluation
+Adjust the dataset paths according to the local environment.
 
-Use `eval_fgari_video.py` from the `evaluate` branch with the trained model checkpoint and the prepared evaluation dataset.
+## 6. Evaluation
 
-## Results
+Two metrics are used to evaluate segmentation performance.
 
-All experiments were evaluated on 16 unseen MOVi-A videos from the official validation split using the original STEVE video-level FG-ARI implementation.
+### Foreground Adjusted Rand Index (FG-ARI)
 
-| Experiment | Training Videos | Evaluated Epoch | FG-ARI (%) |
-|---|---:|---:|---:|
-| Initial smoke test | 13 | 1 | 3.407 |
-| Larger experiment (best validation checkpoint) | 265 | 1 | 0.652 |
-| Larger experiment (final checkpoint) | 265 | 10 | 0.215 |
+FG-ARI measures the agreement between predicted object assignments and ground-truth foreground segmentation, excluding ground-truth background pixels.
 
-The original STEVE training and evaluation pipeline was successfully executed with 64 × 64 inputs.
+The original STEVE FG-ARI implementation is used. Scores are averaged across complete six-frame clips containing foreground pixels.
 
-Although the reconstruction error decreased during training, the object segmentation performance remained low. The reduced dataset size and limited training iterations may have contributed to this performance.
+### Mean Best Overlap (mBO)
 
-Further training and investigation are required to improve segmentation accuracy.
+For each visible ground-truth foreground object, the maximum Intersection over Union (IoU) with any predicted slot is calculated.
+
+The final mBO score is averaged across visible ground-truth object masks over all evaluated frames.
+
+Ignored pixels are excluded from the mBO calculation.
+
+### Evaluation Command
+
+```bash
+python eval_fgari_video.py \
+ --data_path "/content/davis/trainval/DAVIS/JPEGImages/480p/*" \
+ --mask_root "/content/davis/trainval/DAVIS/Annotations_unsupervised/480p" \
+ --split_file "/content/davis/trainval/DAVIS/ImageSets/2017/val.txt" \
+ --trained_model_paths "PATH_TO_BEST_MODEL/best_model.pt" \
+ --image_size 64 \
+ --batch_size 4 \
+ --num_workers 2 \
+ --ep_len 6
+```
+
+Replace `PATH_TO_BEST_MODEL` with the corresponding training output directory.
+
+## 7. Results
+
+Two independent training experiments were conducted: an initial one-epoch smoke test and a longer 20-epoch training run.
+
+### Quantitative Results
+
+| Metric | 1 Epoch | 20-Epoch Run |
+|---|---:|---:|
+| FG-ARI (%) | 0.537 | **9.398** |
+| mBO (%) | 7.121 | **24.151** |
+| Best validation loss | 1456.939 | **937.535** |
+| Evaluated clips | 323 | 323 |
+| Best checkpoint epoch | 1 | 19 |
+
+The best checkpoint from the 20-epoch training run was obtained at epoch 19 based on validation loss.
+
+### Training Progress
+
+| Epoch | Validation Loss |
+|---:|---:|
+| 1 | 1481.693 |
+| 5 | 1565.703 |
+| 10 | 1114.641 |
+| 15 | 974.691 |
+| 19 | 937.535 |
+| 20 | 948.616 |
+
+The validation loss decreased by approximately 36.72% between the first epoch and the best checkpoint of the longer training run.
+
+Longer training also improved FG-ARI by 8.861 percentage points and mBO by 17.030 percentage points.
+
+## 8. Qualitative Results
+
+Each visualization contains three rows:
+
+1. Original RGB video frames.
+2. Ground-truth segmentation masks.
+3. Predicted slot segmentation masks.
+
+### After One Epoch
+
+![Segmentation after one epoch](results/davis_1epoch.png)
+
+The model exhibits dominant slot assignments and poor foreground object separation. Predicted segmentation is also inconsistent across consecutive frames.
+
+### After 20 Epochs
+
+![Segmentation after longer training](results/davis_20epochs.png)
+
+The model demonstrates improved slot utilization, more structured spatial segmentation and better temporal consistency in the illustrated sequence.
+
+However, foreground objects remain fragmented across multiple slots, and accurate object-level segmentation has not been fully achieved.
+
+## 9. Limitations
+
+- Training was restricted to 64 × 64 resolution and 20 epochs due to computational constraints.
+- DAVIS contains complex real-world scenes, backgrounds and object motion.
+- Predicted slots do not always correspond to complete semantic objects.
+- Incomplete clips at the end of video sequences are excluded.
+- Experiments were conducted using a single training seed.
+- The downloaded DAVIS Test-Dev 2019 dataset does not contain ground-truth segmentation annotations. Therefore, the reported quantitative results are obtained using the official DAVIS 2017 validation split rather than Test-Dev.
+
+## 10. Conclusion
+
+The STEVE model was successfully adapted to support unsupervised object-centric learning on DAVIS.
+
+Increasing the training duration improved both FG-ARI and mBO, while qualitative results showed improved spatial segmentation and temporal consistency in the illustrated example.
+
+Although segmentation accuracy remains limited, the implementation establishes a working pipeline for subsequent experiments investigating developmental constraints.
 
 ## References
 
-Singh, G., Wu, Y. F., and Ahn, S. (2022). Simple Unsupervised Object-Centric Learning for Complex and Naturalistic Videos. Advances in Neural Information Processing Systems, 35.
+- STEVE: Slot Transformer for Video
+- DAVIS: Densely Annotated VIdeo Segmentation
+- DAVIS dataset: https://davischallenge.org/
