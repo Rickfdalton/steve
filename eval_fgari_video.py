@@ -144,3 +144,56 @@ with torch.no_grad():
     print("Clips:", len(eval_dataset))
     print(f"FG-ARI: {np.mean(fgari_scores):.3f}%")
     print(f"mBO:    {np.mean(mbo_scores):.3f}%")
+
+import matplotlib.pyplot as plt
+
+model = models[0]
+
+sample_idx = 0
+
+video, true_masks = eval_dataset[sample_idx]
+
+with torch.no_grad():
+    _, _, pred_masks = model.encode(
+        video.unsqueeze(0).cuda()
+    )
+
+pred_masks = pred_masks[0].cpu()
+
+fig, axes = plt.subplots(3, 6, figsize=(15, 8))
+
+for t in range(6):
+
+    # Original RGB image
+    axes[0, t].imshow(
+        video[t].permute(1, 2, 0).clamp(0, 1)
+    )
+
+    # Ground-truth segmentation
+    axes[1, t].imshow(
+        true_masks[t].argmax(dim=0).squeeze(),
+        cmap="tab20",
+        vmin=0,
+        vmax=24
+    )
+
+    # Predicted segmentation
+    axes[2, t].imshow(
+        pred_masks[t].argmax(dim=0).squeeze(),
+        cmap="tab20",
+        vmin=0,
+        vmax=24
+    )
+
+    axes[0, t].set_title(f"Frame {t + 1}")
+
+    for row in range(3):
+        axes[row, t].axis("off")
+
+axes[0, 0].set_ylabel("RGB")
+axes[1, 0].set_ylabel("Ground truth")
+axes[2, 0].set_ylabel("Prediction")
+
+plt.tight_layout()
+plt.savefig("davis_segmentation.png", dpi=200)
+plt.close()
