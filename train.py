@@ -29,6 +29,9 @@ parser.add_argument('--ep_len', type=int, default=3)
 
 parser.add_argument('--checkpoint_path', default='checkpoint.pt.tar')
 parser.add_argument('--data_path', default='data/*')
+parser.add_argument('--img_glob', default='????????_image.png')
+parser.add_argument('--train_split_file', default=None)
+parser.add_argument('--val_split_file', default=None)
 parser.add_argument('--log_path', default='logs/')
 
 parser.add_argument('--lr_dvae', type=float, default=3e-4)
@@ -72,8 +75,23 @@ log_dir = os.path.join(args.log_path, datetime.today().isoformat())
 writer = SummaryWriter(log_dir)
 writer.add_text('hparams', arg_str)
 
-train_dataset = GlobVideoDataset(root=args.data_path, phase='train', img_size=args.image_size, ep_len=args.ep_len, img_glob='????????_image.png')
-val_dataset = GlobVideoDataset(root=args.data_path, phase='val', img_size=args.image_size, ep_len=args.ep_len, img_glob='????????_image.png')
+train_dataset = GlobVideoDataset(
+    root=args.data_path,
+    phase='train',
+    img_size=args.image_size,
+    ep_len=args.ep_len,
+    img_glob=args.img_glob,
+    split_file=args.train_split_file
+)
+
+val_dataset = GlobVideoDataset(
+    root=args.data_path,
+    phase='val',
+    img_size=args.image_size,
+    ep_len=args.ep_len,
+    img_glob=args.img_glob,
+    split_file=args.val_split_file
+)
 
 loader_kwargs = {
     'batch_size': args.batch_size,
