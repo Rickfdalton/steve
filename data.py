@@ -1,7 +1,9 @@
 import os
 import glob
 import torch
+import numpy as np
 
+from pathlib import Path
 from PIL import Image, ImageFile
 from torchvision import transforms
 from torch.utils.data import Dataset
@@ -84,3 +86,64 @@ class GlobVideoDataset(Dataset):
             video.append(tensor_image)
 
         return torch.stack(video, dim=0)
+
+
+
+class DavisVideoDatasetWithMasks(GlobVideoDataset):
+
+    def __init__(self, root, mask_root, split_file,
+                 img_size=64, num_segs=25, ep_len=6):
+
+        super().__init__(
+            root=root,
+            phase='val',
+            img_size=img_size,
+            ep_len=ep_len,
+            img_glob='*.jpg',
+            split_file=split_file
+        )
+
+        self.mask_root = Path(mask_root)
+        self.num_segs = num_segs
+
+    def __getitem__(self, idx):
+
+        # Reuse existing RGB loading and resizing
+        video = super().__getitem__(idx)
+
+        masks = []
+
+        for image_path in self.episodes[idx]:
+
+            p = Path(image_path)
+
+            mask_path = (
+                self.mask_root / p.parent.name / f"{p.stem}.png"
+            )
+
+            with Image.open(mask_path) as mask:
+                mask = mask.resize(
+                    (self.img_size, self.img_size),
+                    Image.Resampling.NEAREST
+                )
+
+                labels = torch.from_numpy(
+                    np.array(mask, dtype=np.int64)
+                )
+
+            # Check that all object IDs are supported.
+            # 255 represents ignored pixels.
+            if ((labels >= self.num_segs) & (labels != 255)).any():
+                raise ValueError(f"Unsupported object ID: {mask_path}")
+
+            # Convert object IDs into separate binary masks
+            object_ids = torch.arange(self.num_segs)[:, None, None]
+
+            frame_masks = (labels == object_ids).float()
+            frame_masks = frame_masks.unsqueeze(1)
+
+            masks.append(frame_masks)
+
+        masks = torch.stack(masks, dim=0)
+
+        return video, masks
