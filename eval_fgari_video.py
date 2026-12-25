@@ -1,199 +1,203 @@
 import argparse
-import numpy as np
-from mbo import evaluate_mbo
+import json
+from pathlib import Path
+from statistics import mean
 
 import torch
+from torch.utils.data import DataLoader, Subset
 
-from torch.utils.data import DataLoader
-
-from steve import STEVE
-from data import DavisVideoDatasetWithMasks
 from ari import evaluate_ari
+from data import Co3dVideoDataset, DavisVideoDatasetWithMasks
+from mbo import evaluate_mbo
+from steve import STEVE
+from visual_diet import add_diet_arguments, apply_diet, diet_parameters
 
 
-parser = argparse.ArgumentParser()
+def save_panel(path, video, truth, prediction):
+    import matplotlib.pyplot as plt
 
-parser.add_argument('--seed', type=int, default=0)
-parser.add_argument('--batch_size', type=int, default=24)
-parser.add_argument('--num_workers', type=int, default=4)
-parser.add_argument('--image_size', type=int, default=128)
-parser.add_argument('--img_channels', type=int, default=3)
-parser.add_argument('--ep_len', type=int, default=6)
-
-parser.add_argument('--trained_model_paths', nargs='+', default=[
-    'logs_for_seed_1/best_model_until_200000_steps.pt',
-    'logs_for_seed_2/best_model_until_200000_steps.pt',
-    'logs_for_seed_3/best_model_until_200000_steps.pt',
-])
-parser.add_argument('--data_path', default='eval_data/*')
-parser.add_argument('--data_num_segs_per_frame', type=int, default=25)
-
-parser.add_argument('--num_iterations', type=int, default=2)
-parser.add_argument('--num_slots', type=int, default=15)
-parser.add_argument('--cnn_hidden_size', type=int, default=64)
-parser.add_argument('--slot_size', type=int, default=192)
-parser.add_argument('--mlp_hidden_size', type=int, default=192)
-parser.add_argument('--num_predictor_blocks', type=int, default=1)
-parser.add_argument('--num_predictor_heads', type=int, default=4)
-parser.add_argument('--predictor_dropout', type=int, default=0.0)
-
-parser.add_argument('--vocab_size', type=int, default=4096)
-parser.add_argument('--num_decoder_blocks', type=int, default=8)
-parser.add_argument('--num_decoder_heads', type=int, default=4)
-parser.add_argument('--d_model', type=int, default=192)
-parser.add_argument('--dropout', type=int, default=0.1)
-parser.add_argument('--mask_root', required=True)
-parser.add_argument('--split_file', required=True)
-
-args = parser.parse_args()
-
-torch.manual_seed(args.seed)
-
-eval_dataset = DavisVideoDatasetWithMasks(
-    root=args.data_path,
-    mask_root=args.mask_root,
-    split_file=args.split_file,
-    img_size=args.image_size,
-    num_segs=args.data_num_segs_per_frame,
-    ep_len=args.ep_len
-)
-
-eval_sampler = None
-
-loader_kwargs = {
-    'batch_size': args.batch_size,
-    'shuffle': False,
-    'num_workers': args.num_workers,
-    'pin_memory': True,
-    'drop_last': False,
-}
-
-eval_loader = DataLoader(eval_dataset, sampler=eval_sampler, **loader_kwargs)
-
-models = []
-for path in args.trained_model_paths:
-    model = STEVE(args)
-    state_dict = torch.load(path, map_location='cpu')
-    model.load_state_dict(state_dict)
-    model = model.cuda()
-    models += [model]
+    frames = len(video)
+    fig, axes = plt.subplots(3, frames, squeeze=False, figsize=(2.5 * frames, 7))
+    for t in range(frames):
+        axes[0, t].imshow(video[t].permute(1, 2, 0).clamp(0, 1))
+        axes[1, t].imshow(truth[t].argmax(dim=0)[0], cmap='tab20', vmin=0, vmax=24)
+        axes[2, t].imshow(prediction[t].argmax(dim=0)[0], cmap='tab20', vmin=0, vmax=24)
+        axes[0, t].set_title(f'Frame {t + 1}')
+        for row in axes:
+            row[t].set_xticks([])
+            row[t].set_yticks([])
+    for row, label in zip(axes, ('Model input', 'Ground truth', 'Prediction')):
+        row[0].set_ylabel(label)
+    fig.tight_layout()
+    fig.savefig(path, dpi=200)
+    plt.close(fig)
 
 
-with torch.no_grad():
+@torch.no_grad()
+def evaluate(model, loader, device, diet, sample_indices, figure_path):
+    fgaris = []
+    iou_sum = 0.0
+    mask_count = 0
+    clip_offset = 0
 
-    for model in models:
-        model.eval()
+    for batch, (video, truth) in enumerate(loader, start=1):
+        video = apply_diet(video.to(device), *diet)
+        _, _, prediction = model.encode(video)
 
-    fgaris = [[] for _ in models]
-    mbo_sums = np.zeros(len(models))
-    mbo_counts = np.zeros(len(models), dtype=int)
+        true_fg = truth.transpose(1, 2)[:, 1:].flatten(start_dim=2)
+        pred_flat = prediction.transpose(1, 2).flatten(start_dim=2).cpu()
+        for gt, pred in zip(true_fg, pred_flat):
+            if gt.any():
+                fgaris.append(float(evaluate_ari(gt.unsqueeze(0), pred.unsqueeze(0))))
 
-    for batch, (video, true_masks) in enumerate(eval_loader):
+        total, count = evaluate_mbo(truth, prediction)
+        iou_sum += total
+        mask_count += count
 
-        video = video.cuda()
+        for clip_index in sample_indices:
+            index = clip_index - clip_offset
+            if 0 <= index < len(video):
+                save_panel(figure_path(clip_index), video[index].cpu(), truth[index], prediction[index].cpu())
 
-        # Exclude ground-truth background for FG-ARI.
-        gt_fg = true_masks.permute(
-            0, 2, 1, 3, 4, 5
-        )[:, 1:].flatten(start_dim=2)
+        clip_offset += len(video)
+        if batch % 20 == 0:
+            print(f'Completed {batch}/{len(loader)} batches')
 
-        for m, model in enumerate(models):
+    return {
+        'clips': clip_offset,
+        'fgari_clips': len(fgaris),
+        'mbo_masks': mask_count,
+        'fgari_percent': 100 * mean(fgaris) if fgaris else None,
+        'mbo_percent': 100 * iou_sum / mask_count if mask_count else None,
+    }
 
-            _, _, pred_masks = model.encode(video)
 
-            pred_flat = pred_masks.permute(
-                0, 2, 1, 3, 4, 5
-            ).flatten(start_dim=2)
+def main():
+    parser = argparse.ArgumentParser()
 
-            # Original FG-ARI, evaluated per clip.
-            for i in range(video.size(0)):
+    parser.add_argument('--seed', type=int, default=0)
+    parser.add_argument('--batch_size', type=int, default=24)
+    parser.add_argument('--num_workers', type=int, default=4)
+    parser.add_argument('--image_size', type=int, default=128)
+    parser.add_argument('--img_channels', type=int, default=3)
+    parser.add_argument('--ep_len', type=int, default=6)
 
-                # Skip clips with no foreground pixels.
-                if gt_fg[i].sum().item() == 0:
-                    continue
+    parser.add_argument('--trained_model_paths', nargs='+', default=[
+        'logs_for_seed_1/best_model_until_200000_steps.pt',
+        'logs_for_seed_2/best_model_until_200000_steps.pt',
+        'logs_for_seed_3/best_model_until_200000_steps.pt',
+    ])
+    parser.add_argument('--data_path', default='eval_data/*')
+    parser.add_argument('--data_num_segs_per_frame', type=int, default=25)
 
-                score = evaluate_ari(
-                    gt_fg[i:i+1],
-                    pred_flat[i:i+1]
-                )
+    parser.add_argument('--num_iterations', type=int, default=2)
+    parser.add_argument('--num_slots', type=int, default=15)
+    parser.add_argument('--cnn_hidden_size', type=int, default=64)
+    parser.add_argument('--slot_size', type=int, default=192)
+    parser.add_argument('--mlp_hidden_size', type=int, default=192)
+    parser.add_argument('--num_predictor_blocks', type=int, default=1)
+    parser.add_argument('--num_predictor_heads', type=int, default=4)
+    parser.add_argument('--predictor_dropout', type=int, default=0.0)
 
-                fgaris[m].append(100 * float(score))
+    parser.add_argument('--vocab_size', type=int, default=4096)
+    parser.add_argument('--num_decoder_blocks', type=int, default=8)
+    parser.add_argument('--num_decoder_heads', type=int, default=4)
+    parser.add_argument('--d_model', type=int, default=192)
+    parser.add_argument('--dropout', type=int, default=0.1)
+    parser.add_argument('--mask_root')
+    parser.add_argument('--split_file')
 
-            # Mean best overlap.
-            iou_sum, count = evaluate_mbo(
-                true_masks, pred_masks
-            )
 
-            mbo_sums[m] += iou_sum
-            mbo_counts[m] += count
+    parser.add_argument('--dataset', choices=('davis', 'co3d'), default='davis')
+    parser.add_argument('--manifest', help='CO3D split manifest produced by phase3_splits.py')
+    parser.add_argument('--co3d_split', choices=('val', 'test'), default='test')
+    parser.add_argument('--device', default='cuda')
+    parser.add_argument('--sample_indices', nargs='*', type=int, default=[0])
+    parser.add_argument('--output_dir', type=Path, default=Path('.'))
+    parser.add_argument('--metrics_json', type=Path)
+    parser.add_argument('--max_clips', type=int, help='Pilot only: cap the number of evaluation clips')
+    add_diet_arguments(parser)
+    args = parser.parse_args()
 
-        if (batch + 1) % 20 == 0:
-            print(f"Completed {batch + 1}/{len(eval_loader)} batches")
+    if args.ep_len < 1 or args.batch_size < 1:
+        parser.error('--ep_len and --batch_size must be positive')
+    if args.max_clips is not None and args.max_clips < 1:
+        parser.error('--max_clips must be positive')
+    if args.diet != 'rgb' and args.img_channels != 3:
+        parser.error('Visual diets require three-channel model inputs')
+    try:
+        diet = diet_parameters(args.diet, args.blur_sigma)
+    except ValueError as error:
+        parser.error(str(error))
+    if args.dataset == 'co3d':
+        if not args.manifest:
+            parser.error('--dataset co3d requires --manifest')
+        dataset = Co3dVideoDataset(
+            args.data_path, args.manifest, args.co3d_split, args.image_size, args.ep_len, with_masks=True
+        )
+    else:
+        if not args.mask_root or not args.split_file:
+            parser.error('DAVIS requires --mask_root and --split_file')
+        dataset = DavisVideoDatasetWithMasks(
+            args.data_path, args.mask_root, args.split_file, args.image_size, args.data_num_segs_per_frame, args.ep_len
+        )
+    if not len(dataset):
+        parser.error('No complete clips in the evaluation split')
+    if args.max_clips is not None:
+        dataset = Subset(dataset, range(min(len(dataset), args.max_clips)))
+    if any(index < 0 or index >= len(dataset) for index in args.sample_indices):
+        parser.error(f'Sample indices must be between 0 and {len(dataset) - 1}')
 
-    fgari_scores = [
-        np.mean(scores) if scores else np.nan
-        for scores in fgaris
-    ]
-
-    mbo_scores = [
-        100 * total / count if count else np.nan
-        for total, count in zip(mbo_sums, mbo_counts)
-    ]
-
-    print("\n===== Evaluation Results =====")
-    print("Clips:", len(eval_dataset))
-    print(f"FG-ARI: {np.mean(fgari_scores):.3f}%")
-    print(f"mBO:    {np.mean(mbo_scores):.3f}%")
-
-import matplotlib.pyplot as plt
-
-model = models[0]
-
-sample_idx = 0
-
-video, true_masks = eval_dataset[sample_idx]
-
-with torch.no_grad():
-    _, _, pred_masks = model.encode(
-        video.unsqueeze(0).cuda()
+    device = torch.device(args.device)
+    loader = DataLoader(
+        dataset, batch_size=args.batch_size, num_workers=args.num_workers, pin_memory=device.type == 'cuda'
     )
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    results = []
 
-pred_masks = pred_masks[0].cpu()
+    for model_index, path in enumerate(args.trained_model_paths, start=1):
+        model = STEVE(args)
+        checkpoint = torch.load(path, map_location='cpu')
+        model.load_state_dict(checkpoint.get('model', checkpoint))
+        del checkpoint
+        model.to(device).eval()
+        torch.manual_seed(args.seed)
 
-fig, axes = plt.subplots(3, 6, figsize=(15, 8))
+        def figure_path(clip_index):
+            name = f'{args.dataset}_segmentation'
+            if len(args.trained_model_paths) > 1:
+                name += f'_model{model_index}'
+            if len(args.sample_indices) > 1 or clip_index != 0:
+                name += f'_clip{clip_index}'
+            return args.output_dir / f'{name}.png'
 
-for t in range(6):
+        result = evaluate(model, loader, device, diet, sorted(set(args.sample_indices)), figure_path)
+        result['checkpoint'] = path
+        results.append(result)
+        print(json.dumps(result, indent=2))
+        del model
 
-    # Original RGB image
-    axes[0, t].imshow(
-        video[t].permute(1, 2, 0).clamp(0, 1)
-    )
+    if len(results) > 1:
+        for label, key in (('FG-ARI', 'fgari_percent'), ('mBO', 'mbo_percent')):
+            scores = [result[key] for result in results if result[key] is not None]
+            if scores:
+                print(f'Mean {label}: {mean(scores):.3f}%')
 
-    # Ground-truth segmentation
-    axes[1, t].imshow(
-        true_masks[t].argmax(dim=0).squeeze(),
-        cmap="tab20",
-        vmin=0,
-        vmax=24
-    )
+    if args.metrics_json:
+        args.metrics_json.parent.mkdir(parents=True, exist_ok=True)
+        args.metrics_json.write_text(json.dumps({
+            'dataset': args.dataset,
+            'data_path': args.data_path,
+            'split': args.split_file if args.dataset == 'davis' else args.co3d_split,
+            'manifest': args.manifest,
+            'seed': args.seed,
+            'clip_length': args.ep_len,
+            'image_size': args.image_size,
+            'diet': args.diet,
+            'blur_sigma': diet[0],
+            'results': results,
+        }, indent=2) + '\n', encoding='utf-8')
 
-    # Predicted segmentation
-    axes[2, t].imshow(
-        pred_masks[t].argmax(dim=0).squeeze(),
-        cmap="tab20",
-        vmin=0,
-        vmax=24
-    )
 
-    axes[0, t].set_title(f"Frame {t + 1}")
-
-    for row in range(3):
-        axes[row, t].axis("off")
-
-axes[0, 0].set_ylabel("RGB")
-axes[1, 0].set_ylabel("Ground truth")
-axes[2, 0].set_ylabel("Prediction")
-
-plt.tight_layout()
-plt.savefig("davis_segmentation.png", dpi=200)
-plt.close()
+if __name__ == '__main__':
+    main()

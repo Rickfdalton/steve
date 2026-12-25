@@ -1,5 +1,6 @@
 import os
 import glob
+import json
 import torch
 import numpy as np
 
@@ -9,6 +10,15 @@ from torchvision import transforms
 from torch.utils.data import Dataset
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
+
+
+def load_video(paths, image_size):
+    frames = []
+    for path in paths:
+        with Image.open(path) as image:
+            rgb = image.convert("RGB").resize((image_size, image_size))
+            frames.append(transforms.functional.to_tensor(rgb))
+    return torch.stack(frames)
 
 
 class GlobVideoDataset(Dataset):
@@ -68,24 +78,11 @@ class GlobVideoDataset(Dataset):
                     self.episodes.append(frame_buffer)
                     frame_buffer = []
 
-        self.transform = transforms.ToTensor()
-
     def __len__(self):
         return len(self.episodes)
 
     def __getitem__(self, idx):
-        video = []
-
-        for img_loc in self.episodes[idx]:
-            image = Image.open(img_loc).convert("RGB")
-            image = image.resize(
-                (self.img_size, self.img_size)
-            )
-
-            tensor_image = self.transform(image)
-            video.append(tensor_image)
-
-        return torch.stack(video, dim=0)
+        return load_video(self.episodes[idx], self.img_size)
 
 
 
@@ -147,3 +144,48 @@ class DavisVideoDatasetWithMasks(GlobVideoDataset):
         masks = torch.stack(masks, dim=0)
 
         return video, masks
+
+
+class Co3dVideoDataset(Dataset):
+    def __init__(self, root, manifest_path, split, img_size, ep_len, with_masks=False):
+        self.root = Path(root)
+        self.img_size = img_size
+        self.with_masks = with_masks
+        with open(manifest_path, encoding="utf-8") as manifest:
+            splits = json.load(manifest)["splits"]
+
+        seen = set()
+        for entries in splits.values():
+            for entry in entries:
+                name = entry["sequence"]
+                if name in seen:
+                    raise ValueError(f"Duplicate CO3D sequence in manifest: {name}")
+                seen.add(name)
+
+        self.episodes = []
+        for sequence in splits[split]:
+            frames = sequence["frames"]
+            for start in range(0, len(frames) - ep_len + 1, ep_len):
+                clip = frames[start:start + ep_len]
+                self.episodes.append(clip)
+
+    def __len__(self):
+        return len(self.episodes)
+
+    def __getitem__(self, idx):
+        images, mask_paths = zip(*self.episodes[idx])
+        video = load_video((self.root / path for path in images), self.img_size)
+        if not self.with_masks:
+            return video
+
+        masks = []
+        for image_path, mask_path in zip(images, mask_paths):
+            if mask_path is None:
+                raise ValueError(f"No CO3D foreground mask for {image_path}")
+            with Image.open(self.root / mask_path) as mask:
+                mask = mask.convert("L").resize(
+                    (self.img_size, self.img_size), Image.Resampling.NEAREST
+                )
+                foreground = torch.from_numpy(np.array(mask) >= 128)
+            masks.append(torch.stack((~foreground, foreground)).unsqueeze(1))
+        return video, torch.stack(masks).float()

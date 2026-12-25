@@ -1,5 +1,7 @@
 # Phase 2 – Object-Centric Learning on DAVIS
 
+See [Phase 3 experiments on DAVIS and CO3D](PHASE3.md) for the developmental-constraints runbook.
+
 ## 1. Overview
 
 This phase extends the STEVE (Slot Transformer for Video) implementation to perform unsupervised object-centric learning on the DAVIS video segmentation dataset.
