@@ -1,221 +1,242 @@
-# Phase 2 – Object-Centric Learning on DAVIS
-
-See [Phase 3 experiments on DAVIS and CO3D](PHASE3.md) for the developmental-constraints runbook.
+# Object-Centric Learning with Developmental Constraints — Phase 3
 
 ## 1. Overview
 
-This phase extends the STEVE (Slot Transformer for Video) implementation to perform unsupervised object-centric learning on the DAVIS video segmentation dataset.
+This phase investigates the effect of developmental visual constraints on unsupervised object-centric learning using STEVE (Slot Transformer for Video).
 
-The objectives are to:
+The experiments investigate whether early exposure to restricted visual information, such as blurred and grayscale images, improves object discovery and segmentation.
 
-- Adapt the existing STEVE implementation to support DAVIS.
-- Train the model using RGB video sequences without segmentation supervision.
-- Evaluate object segmentation using FG-ARI and Mean Best Overlap (mBO).
-- Qualitatively analyze the predicted segmentation masks.
+The original STEVE architecture is retained, with additional support for configurable visual diets, curriculum learning, dataset splitting and evaluation.
 
-The original STEVE model architecture is retained.
+## 2. Datasets
 
-## 2. Dataset
+### DAVIS 2017
 
-The DAVIS 2017 Unsupervised dataset is used for training and validation.
+The DAVIS 2017 unsupervised 480p train/validation dataset is used.
+
+- Total video sequences: 90
+- Training and validation: 80%
+- Testing: 20%
+- Random seed: 0
+- Input resolution: 64 × 64
+
+Dataset splitting is performed at the video-sequence level to prevent data leakage.
+
+### CO3D
+
+Based on the student index number (268237E), the first ten categories in the official CO3D download manifest were selected:
+
+1. Apple
+2. TV
+3. Microwave
+4. Parking meter
+5. Baseball glove
+6. Baseball bat
+7. Hot dog
+8. Frisbee
+9. Pizza
+10. Kite
+
+The combined compressed download size of these categories is approximately 270.3 GiB, exceeding the available Colab storage capacity of approximately 109 GiB.
+
+Dataset preparation has been initiated. A reduced dataset and sequential archive processing strategy are planned to address resource limitations.
+
+CO3D training and evaluation are pending.
+
+## 3. Experimental Configurations
+
+Four experimental configurations are investigated.
+
+| Experiment | Description |
+|---|---|
+| RGB | Training with normal RGB images |
+| Blur | Training with Gaussian-blurred images |
+| Blur + Grayscale | Training with blurred grayscale images |
+| Curriculum | Fine-tuning the blur-trained model while gradually restoring visual information |
+
+## 4. Training Configuration
 
 | Parameter | Value |
 |---|---|
-| Original resolution | 480p |
-| Training sequences | 60 |
-| Validation sequences | 30 |
-| Model input resolution | 64 × 64 |
-| Training clip length | 3 frames |
-| Evaluation clip length | 6 frames |
-| Training clips | 1,380 |
-| Evaluation clips | 323 |
-
-RGB images are resized to 64 × 64. Ground-truth segmentation masks are resized using nearest-neighbor interpolation to preserve object labels.
-
-Ground-truth masks are used exclusively during evaluation.
-
-## 3. Implementation
-
-The following files were modified or introduced:
-
-| File | Description |
-|---|---|
-| `data.py` | DAVIS dataset loading, official split support and ground-truth mask processing |
-| `train.py` | Configurable image format and dataset split files |
-| `ari.py` | Original FG-ARI implementation |
-| `mbo.py` | Mean Best Overlap implementation |
-| `eval_fgari_video.py` | Combined metric evaluation and segmentation visualization |
-
-The original STEVE architecture and training objective remain unchanged.
-
-## 4. Environment
-
-Experiments were conducted using Google Colab with GPU acceleration.
-
-The original STEVE dependencies are required, including PyTorch, NumPy, Pillow and Matplotlib.
-
-Clone the repository:
-
-```bash
-git clone -b phase2-davis https://github.com/Rickfdalton/steve.git
-cd steve
-```
-
-Download and extract the DAVIS 2017 Unsupervised train-validation dataset.
-
-The expected dataset structure is:
-
-```text
-DAVIS/
-├── JPEGImages/
-│   └── 480p/
-├── Annotations_unsupervised/
-│   └── 480p/
-└── ImageSets/
-    └── 2017/
-        ├── train.txt
-        └── val.txt
-```
-
-## 5. Training Configuration
-
-| Parameter | Value |
-|---|---:|
+| Model | STEVE |
 | Image resolution | 64 × 64 |
 | Batch size | 4 |
-| Number of slots | 15 |
-| Training epochs | 20 |
-| Iterations per epoch | 345 |
-| Total training iterations | 6,900 |
+| Data loader workers | 2 |
+| RGB training epochs | 5 |
+| Blur training epochs | 5 |
+| Blur + grayscale training epochs | 5 |
+| Curriculum fine-tuning epochs | 3 |
 | Learning rate warmup steps | 500 |
-| Number of workers | 2 |
+| Random seed | 0 |
+| Environment | Google Colab |
 
-Other model and training parameters follow the original STEVE implementation defaults.
+The number of training epochs was reduced due to computational resource constraints.
 
-### Training Command
-
-```bash
-python train.py \
- --data_path "/content/davis/trainval/DAVIS/JPEGImages/480p/*" \
- --train_split_file "/content/davis/trainval/DAVIS/ImageSets/2017/train.txt" \
- --val_split_file "/content/davis/trainval/DAVIS/ImageSets/2017/val.txt" \
- --img_glob "*.jpg" \
- --image_size 64 \
- --batch_size 4 \
- --epochs 20 \
- --lr_warmup_steps 500 \
- --num_workers 2 \
- --log_path logs/davis_20epochs/
-```
-
-Adjust the dataset paths according to the local environment.
-
-## 6. Evaluation
-
-Two metrics are used to evaluate segmentation performance.
+## 5. Evaluation Metrics
 
 ### Foreground Adjusted Rand Index (FG-ARI)
 
-FG-ARI measures the agreement between predicted object assignments and ground-truth foreground segmentation, excluding ground-truth background pixels.
-
-The original STEVE FG-ARI implementation is used. Scores are averaged across complete six-frame clips containing foreground pixels.
+FG-ARI measures the agreement between predicted and ground-truth object segmentations while excluding background pixels.
 
 ### Mean Best Overlap (mBO)
 
-For each visible ground-truth foreground object, the maximum Intersection over Union (IoU) with any predicted slot is calculated.
+Each ground-truth foreground mask is matched to the predicted segmentation mask with the highest Intersection over Union (IoU). The mean of these best overlaps is reported.
 
-The final mBO score is averaged across visible ground-truth object masks over all evaluated frames.
+Both metrics are reported as percentages.
 
-Ignored pixels are excluded from the mBO calculation.
+## 6. DAVIS Results
 
-### Evaluation Command
+All four trained models were evaluated on the same held-out test split containing 202 video clips using clean RGB inputs.
 
-```bash
-python eval_fgari_video.py \
- --data_path "/content/davis/trainval/DAVIS/JPEGImages/480p/*" \
- --mask_root "/content/davis/trainval/DAVIS/Annotations_unsupervised/480p" \
- --split_file "/content/davis/trainval/DAVIS/ImageSets/2017/val.txt" \
- --trained_model_paths "PATH_TO_BEST_MODEL/best_model.pt" \
- --image_size 64 \
- --batch_size 4 \
- --num_workers 2 \
- --ep_len 6
-```
+| Experiment | Test Clips | FG-ARI (%) | mBO (%) |
+|---|---:|---:|---:|
+| RGB baseline | 202 | 9.161 | 14.976 |
+| Blur | 202 | 1.465 | 8.480 |
+| Blur + Grayscale | 202 | 3.699 | 7.442 |
+| Curriculum | 202 | **9.640** | **15.156** |
 
-Replace `PATH_TO_BEST_MODEL` with the corresponding training output directory.
+### Results Comparison
 
-## 7. Results
+![DAVIS experimental comparison](results/davis/comparison.png)
 
-Two independent training experiments were conducted: an initial one-epoch smoke test and a longer 20-epoch training run.
+The curriculum-trained model achieves the highest FG-ARI and mBO scores among the four configurations.
 
-### Quantitative Results
+Compared with the RGB baseline, curriculum learning achieves:
 
-| Metric | 1 Epoch | 20-Epoch Run |
-|---|---:|---:|
-| FG-ARI (%) | 0.537 | **9.398** |
-| mBO (%) | 7.121 | **24.151** |
-| Best validation loss | 1456.939 | **937.535** |
-| Evaluated clips | 323 | 323 |
-| Best checkpoint epoch | 1 | 19 |
+- An FG-ARI improvement of 0.479 percentage points (5.23% relative improvement).
+- An mBO improvement of 0.180 percentage points (1.20% relative improvement).
 
-The best checkpoint from the 20-epoch training run was obtained at epoch 19 based on validation loss.
+Training exclusively with restricted visual inputs results in lower segmentation performance when evaluated on clean RGB images.
 
-### Training Progress
+Although curriculum learning shows a modest improvement, the additional training epochs and single-seed evaluation prevent drawing definitive conclusions about the effectiveness of developmental constraints.
 
-| Epoch | Validation Loss |
-|---:|---:|
-| 1 | 1481.693 |
-| 5 | 1565.703 |
-| 10 | 1114.641 |
-| 15 | 974.691 |
-| 19 | 937.535 |
-| 20 | 948.616 |
+Evaluation using corresponding blurred and blurred grayscale test inputs remains pending.
 
-The validation loss decreased by approximately 36.72% between the first epoch and the best checkpoint of the longer training run.
+### Results Comparison
 
-Longer training also improved FG-ARI by 8.861 percentage points and mBO by 17.030 percentage points.
+![DAVIS experimental comparison](results/davis/comparison.png)
 
-## 8. Qualitative Results
+### Qualitative Results
 
-Each visualization contains three rows:
+Representative segmentation visualizations are generated for each experimental configuration.
 
-1. Original RGB video frames.
-2. Ground-truth segmentation masks.
-3. Predicted slot segmentation masks.
+- RGB baseline
+- Blur
+- Blur + grayscale
+- Curriculum learning
 
-### After One Epoch
+## 7. Discussion
 
-![Segmentation after one epoch](results/davis_1epoch.png)
+The RGB baseline performs better than models trained exclusively on restricted visual inputs when evaluated using clean RGB images.
 
-The model exhibits dominant slot assignments and poor foreground object separation. Predicted segmentation is also inconsistent across consecutive frames.
+The curriculum-trained model achieves slightly higher FG-ARI and mBO scores than the RGB baseline in the current experiment.
 
-### After 20 Epochs
+This suggests that gradually restoring visual information may help object-centric learning. However, the curriculum model receives additional training epochs compared with the baseline, and the experiments use a single random seed. Therefore, the improvement cannot be attributed exclusively to the developmental curriculum.
 
-![Segmentation after longer training](results/davis_20epochs.png)
+## 8. Reproducing the Experiments
 
-The model demonstrates improved slot utilization, more structured spatial segmentation and better temporal consistency in the illustrated sequence.
+### Repository Setup
 
-However, foreground objects remain fragmented across multiple slots, and accurate object-level segmentation has not been fully achieved.
+    git clone -b phase3-developmental https://github.com/Rickfdalton/steve.git
+    cd steve
+
+### Dependencies
+
+    pip install tensorboard "moviepy<2"
+
+Install PyTorch and the remaining dependencies required by the original STEVE implementation.
+
+### DAVIS Dataset Preparation
+
+Download and extract the DAVIS 2017 unsupervised 480p train/validation dataset.
+
+Generate the dataset splits:
+
+    python phase3_splits.py --output splits/davis davis \
+      --official_train /content/davis/trainval/DAVIS/ImageSets/2017/train.txt \
+      --official_val /content/davis/trainval/DAVIS/ImageSets/2017/val.txt
+
+### Training
+
+    python train.py \
+      --data_path "/content/davis/trainval/DAVIS/JPEGImages/480p/*" \
+      --train_split_file splits/davis/train.txt \
+      --val_split_file splits/davis/val.txt \
+      --img_glob "*.jpg" \
+      --image_size 64 \
+      --batch_size 4 \
+      --num_workers 2 \
+      --diet rgb \
+      --epochs 5 \
+      --lr_warmup_steps 500 \
+      --run_dir logs/phase3/full/davis/rgb \
+      --skip_train_video
+
+Repeat the command using the following visual diets and corresponding output directories:
+
+- rgb
+- blur
+- blur_gray
+
+For curriculum learning, use:
+
+    python train.py \
+      --data_path "/content/davis/trainval/DAVIS/JPEGImages/480p/*" \
+      --train_split_file splits/davis/train.txt \
+      --val_split_file splits/davis/val.txt \
+      --img_glob "*.jpg" \
+      --image_size 64 \
+      --batch_size 4 \
+      --num_workers 2 \
+      --diet curriculum \
+      --epochs 3 \
+      --curriculum_epochs 3 \
+      --init_weights logs/phase3/full/davis/blur/best_model.pt \
+      --lr_warmup_steps 500 \
+      --run_dir logs/phase3/full/davis/curriculum \
+      --skip_train_video
+
+### Evaluation
+
+    python eval_fgari_video.py \
+      --data_path "/content/davis/trainval/DAVIS/JPEGImages/480p/*" \
+      --mask_root /content/davis/trainval/DAVIS/Annotations_unsupervised/480p \
+      --split_file splits/davis/test.txt \
+      --trained_model_paths logs/phase3/full/davis/rgb/best_model.pt \
+      --image_size 64 \
+      --batch_size 4 \
+      --num_workers 2 \
+      --diet rgb \
+      --sample_indices 0 1 2 \
+      --output_dir logs/phase3/full/davis/rgb/eval \
+      --metrics_json logs/phase3/full/davis/rgb/eval/metrics.json
+
+Replace the checkpoint and output paths to evaluate the remaining configurations.
+
+Use the corresponding visual diet to evaluate models under their respective restricted input conditions.
 
 ## 9. Limitations
 
-- Training was restricted to 64 × 64 resolution and 20 epochs due to computational constraints.
-- DAVIS contains complex real-world scenes, backgrounds and object motion.
-- Predicted slots do not always correspond to complete semantic objects.
-- Incomplete clips at the end of video sequences are excluded.
-- Experiments were conducted using a single training seed.
-- The downloaded DAVIS Test-Dev 2019 dataset does not contain ground-truth segmentation annotations. Therefore, the reported quantitative results are obtained using the official DAVIS 2017 validation split rather than Test-Dev.
+- Reduced training epochs due to computational resource limitations.
+- Reduced image resolution of 64 × 64.
+- Experiments conducted using a single random seed.
+- Unequal total training duration between baseline and curriculum configurations.
+- CO3D experiments remain pending due to dataset download and storage constraints.
+- Evaluation under corresponding restricted visual diets remains pending.
 
-## 10. Conclusion
+Future-frame prediction is excluded according to the assignment exemption for MSc in Computer Science students.
 
-The STEVE model was successfully adapted to support unsupervised object-centric learning on DAVIS.
+## 10. Current Progress
 
-Increasing the training duration improved both FG-ARI and mBO, while qualitative results showed improved spatial segmentation and temporal consistency in the illustrated example.
+- [x] Developmental visual diet implementation
+- [x] Curriculum learning implementation
+- [x] DAVIS dataset preparation
+- [x] DAVIS training experiments
+- [x] DAVIS clean RGB evaluation
+- [x] Segmentation visualizations
+- [x] Results comparison
+- [x] CO3D category selection
+- [ ] DAVIS restricted-input evaluation
+- [ ] CO3D dataset preparation
+- [ ] CO3D training and evaluation
 
-Although segmentation accuracy remains limited, the implementation establishes a working pipeline for subsequent experiments investigating developmental constraints.
-
-## References
-
-- STEVE: Slot Transformer for Video
-- DAVIS: Densely Annotated VIdeo Segmentation
-- DAVIS dataset: https://davischallenge.org/
